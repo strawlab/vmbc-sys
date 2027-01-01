@@ -1,0 +1,26 @@
+[package]
+name = "vmbc-sys-generate"
+description = "Generates the bindings of vmbc-sys from the headers of Vimba X"
+license = "MIT OR Apache-2.0"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[dependencies]
+# The version is part of what the bindings are, so it is exact.
+bindgen = "=0.73.2"
+
+# This package is not part of the workspace of vmbc-sys, which keeps bindgen and
+# libclang out of the builds of vmbc-sys.
+[workspace]
+
+[lints.rust]
+rust_2018_idioms = { level = "warn", priority = -1 }
+unsafe_code = "forbid"
+unused_qualifications = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"

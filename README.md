@@ -12,9 +12,13 @@ To build:
 
 ## Regenerate the bindings
 
-To regenerate the bindings:
+`src/bindings.rs` is generated from the headers of Vimba X, which are not in
+this repository, by the program in `generate/`. It needs libclang and rustfmt:
 
-    ./run-bindgen.sh
+    cargo run --manifest-path generate/Cargo.toml -- /opt/VimbaX_2024-1/api/include
+
+The program also generates the bindings for the other platforms and checks that
+they are the same, so it can run on any of them.
 
 ## Run example
 
