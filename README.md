@@ -4,25 +4,56 @@
 
 Rust wrapper of the Vimba X library for Allied Vision cameras
 
-## Building
+The library of VmbC is not linked. It is loaded when the program runs, so this
+crate builds without Vimba X. Vimba X exists for 64-bit Linux, macOS and
+Windows, and the bindings are for these. They are generated from Vimba X
+2024-1 and are also for Vimba X 2026-4. With Vimba X 2023-4, which is the
+newest for macOS, three error codes have other numbers. The documentation of
+the crate lists them.
 
-To build:
+## Run the example
 
-    cargo build
+`examples/synchronous-grab.rs` lists the cameras and grabs a frame from the
+first one:
+
+    cargo run --example synchronous-grab
+
+The example loads the library of VmbC from where Vimba X 2024-1 installs it. To
+load another one, give its path:
+
+    cargo run --example synchronous-grab -- /opt/VimbaX_2024-1/api/lib/libVmbC.so
+
+### Without a camera
+
+Vimba X 2026-4 has a transport layer with three simulated cameras. To use only
+that one, so that the example does not open a real camera, put links to its
+files in a directory of their own and point `GENICAM_GENTL64_PATH` there:
+
+    mkdir simulator
+    ln -s /opt/VimbaX_2026-4/cti/VimbaCameraSimulatorTL* simulator/
+    GENICAM_GENTL64_PATH=$PWD/simulator cargo run --example synchronous-grab -- /opt/VimbaX_2026-4/api/lib/libVmbC.so
+
+With `GENICAM_GENTL64_PATH=/opt/VimbaX_2026-4/cti` the other transport layers
+of Vimba X are loaded too, and the simulated cameras come after the real ones.
+
+## Test
+
+    cargo test
+
+One more test needs Vimba X, but no camera:
+
+    VMBC_LIBRARY=/opt/VimbaX_2024-1/api/lib/libVmbC.so cargo test -- --include-ignored
 
 ## Regenerate the bindings
 
-To regenerate the bindings:
+`src/bindings.rs` is generated from the headers of Vimba X, which are not in
+this repository, by the program in `generate/`. It needs libclang and rustfmt:
 
-    ./run-bindgen.sh
+    cargo run --manifest-path generate/Cargo.toml -- /opt/VimbaX_2024-1/api/include
 
-## Run example
-
-There is an example of usage in `examples/synchronous-grab.rs`.
-
-To run the example:
-
-    cargo run --example synchronous-grab
+The program also generates the bindings for the other platforms and checks that
+they are the same, so it can run on any of them. What differs between the
+platforms is written by hand, in `src/lib.rs`.
 
 ## Code of conduct
 

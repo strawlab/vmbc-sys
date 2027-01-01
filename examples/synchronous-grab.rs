@@ -1,274 +1,294 @@
-use anyhow::Context;
-use vmbc_sys::{
-    VmbAccessModeType, VmbCameraInfo_t, VmbErrorType, VmbFrameStatusType, VmbFrame_t,
-    VmbVersionInfo_t,
+//! Grabs one frame from the first camera that Vimba X finds.
+//!
+//! The path of the library of VmbC can be given as the first argument.
+
+use std::{
+    ffi::{CStr, OsString, c_char},
+    ptr,
 };
 
-fn err_str(err: i32) -> &'static str {
-    use VmbErrorType::*;
-    #[allow(non_upper_case_globals)]
-    match err {
-        VmbErrorSuccess => "VmbErrorSuccess",
-        VmbErrorInternalFault => "VmbErrorInternalFault",
-        VmbErrorApiNotStarted => "VmbErrorApiNotStarted",
-        VmbErrorNotFound => "VmbErrorNotFound",
-        VmbErrorBadHandle => "VmbErrorBadHandle",
-        VmbErrorDeviceNotOpen => "VmbErrorDeviceNotOpen",
-        VmbErrorInvalidAccess => "VmbErrorInvalidAccess",
-        VmbErrorBadParameter => "VmbErrorBadParameter",
-        VmbErrorStructSize => "VmbErrorStructSize",
-        VmbErrorMoreData => "VmbErrorMoreData",
-        VmbErrorWrongType => "VmbErrorWrongType",
-        VmbErrorInvalidValue => "VmbErrorInvalidValue",
-        VmbErrorTimeout => "VmbErrorTimeout",
-        VmbErrorOther => "VmbErrorOther",
-        VmbErrorResources => "VmbErrorResources",
-        VmbErrorInvalidCall => "VmbErrorInvalidCall",
-        VmbErrorNoTL => "VmbErrorNoTL",
-        VmbErrorNotImplemented => "VmbErrorNotImplemented",
-        VmbErrorNotSupported => "VmbErrorNotSupported",
-        VmbErrorIncomplete => "VmbErrorIncomplete",
-        VmbErrorIO => "VmbErrorIO",
-        _ => "unknown error",
+use anyhow::Context;
+use vmbc_sys::{
+    VimbaC, VmbAccessModeType, VmbCameraInfo_t, VmbError_t, VmbErrorType, VmbFrame_t,
+    VmbFrameStatusType, VmbHandle_t, VmbVersionInfo_t,
+};
+
+fn error_name(error: VmbError_t) -> &'static str {
+    match error {
+        VmbErrorType::VmbErrorSuccess => "VmbErrorSuccess",
+        VmbErrorType::VmbErrorInternalFault => "VmbErrorInternalFault",
+        VmbErrorType::VmbErrorApiNotStarted => "VmbErrorApiNotStarted",
+        VmbErrorType::VmbErrorNotFound => "VmbErrorNotFound",
+        VmbErrorType::VmbErrorBadHandle => "VmbErrorBadHandle",
+        VmbErrorType::VmbErrorDeviceNotOpen => "VmbErrorDeviceNotOpen",
+        VmbErrorType::VmbErrorInvalidAccess => "VmbErrorInvalidAccess",
+        VmbErrorType::VmbErrorBadParameter => "VmbErrorBadParameter",
+        VmbErrorType::VmbErrorStructSize => "VmbErrorStructSize",
+        VmbErrorType::VmbErrorMoreData => "VmbErrorMoreData",
+        VmbErrorType::VmbErrorWrongType => "VmbErrorWrongType",
+        VmbErrorType::VmbErrorInvalidValue => "VmbErrorInvalidValue",
+        VmbErrorType::VmbErrorTimeout => "VmbErrorTimeout",
+        VmbErrorType::VmbErrorOther => "VmbErrorOther",
+        VmbErrorType::VmbErrorResources => "VmbErrorResources",
+        VmbErrorType::VmbErrorInvalidCall => "VmbErrorInvalidCall",
+        VmbErrorType::VmbErrorNoTL => "VmbErrorNoTL",
+        VmbErrorType::VmbErrorNotImplemented => "VmbErrorNotImplemented",
+        VmbErrorType::VmbErrorNotSupported => "VmbErrorNotSupported",
+        VmbErrorType::VmbErrorIncomplete => "VmbErrorIncomplete",
+        VmbErrorType::VmbErrorIO => "VmbErrorIO",
+        _ => "another error",
     }
 }
 
-fn vimba_err(err: i32) -> anyhow::Result<()> {
-    if err == VmbErrorType::VmbErrorSuccess {
+/// Turns what a function of VmbC returns into a `Result`.
+fn check(error: VmbError_t) -> anyhow::Result<()> {
+    if error == VmbErrorType::VmbErrorSuccess {
         Ok(())
     } else {
-        Err(anyhow::anyhow!("vimba error {}: {}", err, err_str(err)))
+        Err(anyhow::anyhow!("VmbC error {error}: {}", error_name(error)))
     }
 }
 
-macro_rules! vimba_call {
-    ($expr: expr) => {{
-        vimba_err(unsafe { $expr })
-    }};
+/// The size of a struct of VmbC, as VmbC takes it.
+fn size_of_u32<T>() -> u32 {
+    u32::try_from(size_of::<T>()).expect("the structs of VmbC are small")
 }
 
-/// Automatically shutdown Vimba when library reference goes out of scope.
-struct VimbaLib {
-    lib: vmbc_sys::VimbaC,
-    started: bool,
+/// Copies a string of VmbC.
+///
+/// # Safety
+///
+/// `text` must point to a string that ends in zero.
+unsafe fn string(text: *const c_char) -> String {
+    // SAFETY: the caller guarantees it.
+    unsafe { CStr::from_ptr(text) }
+        .to_string_lossy()
+        .into_owned()
 }
 
-impl VimbaLib {
-    fn new(lib: vmbc_sys::VimbaC) -> anyhow::Result<Self> {
-        // start vimba
-        vimba_call!(lib.VmbStartup(std::ptr::null()))?;
-        Ok(Self { lib, started: true })
+/// VmbC, started. It is shut down when this is dropped.
+struct Vmb {
+    lib: VimbaC,
+}
+
+impl Vmb {
+    fn start(lib: VimbaC) -> anyhow::Result<Self> {
+        // SAFETY: a null pointer is allowed, and means the default configuration.
+        check(unsafe { lib.VmbStartup(ptr::null()) })?;
+        Ok(Self { lib })
     }
 }
 
-impl Drop for VimbaLib {
+impl Drop for Vmb {
     fn drop(&mut self) {
-        if self.started {
-            // shutdown
-            unsafe { self.lib.VmbShutdown() };
-            self.started = false;
-        }
+        // SAFETY: `VmbStartup()` succeeded, and this is not a callback of VmbC.
+        unsafe { self.lib.VmbShutdown() };
     }
+}
+
+/// The path of the library of VmbC where Vimba X installs it.
+#[cfg(target_os = "windows")]
+fn default_library() -> anyhow::Result<OsString> {
+    // Tell Windows to add this directory to the DLL search path.
+    let directory = windows::core::s!(r"C:\Program Files\Allied Vision\Vimba X\bin");
+    // SAFETY: `directory` is a string that ends in zero.
+    unsafe { windows::Win32::System::LibraryLoader::SetDllDirectoryA(directory) }?;
+    // The DLL is now on the search path.
+    Ok("VmbC.dll".into())
+}
+
+/// The path of the library of VmbC where Vimba X installs it.
+#[cfg(not(target_os = "windows"))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the signature of the function for Windows"
+)]
+fn default_library() -> anyhow::Result<OsString> {
+    Ok(if cfg!(target_os = "macos") {
+        "/Library/Frameworks/VmbC.framework/Versions/A/VmbC"
+    } else {
+        "/opt/VimbaX_2024-1/api/lib/libVmbC.so"
+    }
+    .into())
+}
+
+/// Prints some features of the camera, then waits for one frame.
+fn grab(
+    vmb: &Vmb,
+    camera: VmbHandle_t,
+    payload: &mut Vec<u8>,
+    frame: *mut VmbFrame_t,
+) -> anyhow::Result<()> {
+    let lib = &vmb.lib;
+
+    let mut firmware_version: [c_char; 100] = [0; 100];
+    let mut filled = 0;
+    // SAFETY: `camera` is open, the name ends in zero, the buffer has the size
+    // that is passed and `filled` is valid for writes.
+    let error = unsafe {
+        lib.VmbFeatureStringGet(
+            camera,
+            c"DeviceFirmwareVersion".as_ptr(),
+            firmware_version.as_mut_ptr(),
+            u32::try_from(firmware_version.len())?,
+            &raw mut filled,
+        )
+    };
+    // Not every camera has this feature. The simulated cameras of Vimba X do
+    // not have it.
+    if error == VmbErrorType::VmbErrorNotFound {
+        println!("DeviceFirmwareVersion: the camera does not have this feature");
+    } else {
+        check(error)?;
+        // SAFETY: the buffer started as zeros and VmbC wrote a string that
+        // ends in zero into it.
+        let firmware_version = unsafe { string(firmware_version.as_ptr()) };
+        println!("DeviceFirmwareVersion: {firmware_version}");
+    }
+
+    let mut pixel_format = ptr::null();
+    // SAFETY: `camera` is open, the name ends in zero and `pixel_format` is
+    // valid for writes.
+    check(unsafe {
+        lib.VmbFeatureEnumGet(camera, c"PixelFormat".as_ptr(), &raw mut pixel_format)
+    })?;
+    // SAFETY: VmbC set `pixel_format` to a string that ends in zero and that
+    // lives as long as VmbC is started.
+    let pixel_format = unsafe { string(pixel_format) };
+    println!("PixelFormat: {pixel_format}");
+
+    let mut payload_size = 0;
+    // SAFETY: `camera` is open, the name ends in zero and `payload_size` is
+    // valid for writes.
+    check(unsafe { lib.VmbFeatureIntGet(camera, c"PayloadSize".as_ptr(), &raw mut payload_size) })?;
+    println!("PayloadSize: {payload_size}");
+
+    payload.resize(usize::try_from(payload_size)?, 0);
+    let buffer_size = u32::try_from(payload.len())?;
+    // SAFETY: the caller passes a frame that is valid for writes.
+    unsafe { (*frame).buffer = payload.as_mut_ptr().cast() };
+    // SAFETY: as above.
+    unsafe { (*frame).bufferSize = buffer_size };
+
+    // From here on VmbC keeps `frame`, and writes to it and to its buffer.
+    // SAFETY: `camera` is open. The frame and its buffer stay where they are,
+    // are not used otherwise, and are freed only after VmbC is shut down.
+    check(unsafe { lib.VmbFrameAnnounce(camera, frame, size_of_u32::<VmbFrame_t>()) })?;
+    // SAFETY: `camera` is open.
+    check(unsafe { lib.VmbCaptureStart(camera) })?;
+    // SAFETY: `camera` is open and `frame` is announced. No callback is wanted.
+    check(unsafe { lib.VmbCaptureFrameQueue(camera, frame, None) })?;
+    // SAFETY: `camera` is open and the name ends in zero.
+    check(unsafe { lib.VmbFeatureCommandRun(camera, c"AcquisitionStart".as_ptr()) })?;
+    let timeout_milliseconds = 2000;
+    // SAFETY: `camera` is open and `frame` is queued.
+    check(unsafe { lib.VmbCaptureFrameWait(camera, frame, timeout_milliseconds) })?;
+
+    // SAFETY: `frame` is valid for reads. The one frame that was queued is
+    // complete, so VmbC does not write to it any more.
+    let frame = unsafe { frame.read() };
+    if frame.receiveStatus == VmbFrameStatusType::VmbFrameStatusComplete {
+        println!("frame complete");
+        println!("bufferSize {}", frame.bufferSize);
+        println!("{}x{}", frame.width, frame.height);
+    } else {
+        println!("frame not complete. status: {}", frame.receiveStatus);
+    }
+    Ok(())
 }
 
 fn main() -> anyhow::Result<()> {
-    #[cfg(target_os = "windows")]
-    let vmbc_path = {
-        // Tell Windows to add this directory to DLL search path.
-        let dll_path = windows::core::s!(r#"C:\Program Files\Allied Vision\Vimba X\bin"#);
-        unsafe { windows::Win32::System::LibraryLoader::SetDllDirectoryA(dll_path) }?;
-        // Now we directly open this DLL, which should now be on the search path.
-        "VmbC.dll"
+    let library = match std::env::args_os().nth(1) {
+        Some(library) => library,
+        None => default_library()?,
     };
 
-    #[cfg(target_os = "linux")]
-    let vmbc_path = "/opt/VimbaX_2023-4/api/lib/libVmbC.so";
+    // VmbC writes to the frame and to its buffer for as long as it is started.
+    // They are declared before `vmb` and so dropped after it, which means
+    // after VmbC is shut down.
+    let mut payload = Vec::new();
+    let mut frame = VmbFrame_t::default();
 
-    #[cfg(target_os = "macos")]
-    let vmbc_path = "/Library/Frameworks/VmbC.framework/Versions/A/VmbC";
+    // SAFETY: loading VmbC runs its initialization, which has no preconditions.
+    let lib = unsafe { VimbaC::new(&library) }.with_context(|| {
+        format!(
+            "Failed loading the library of VmbC from {}",
+            library.display()
+        )
+    })?;
+    let vmb = Vmb::start(lib)?;
+    let lib = &vmb.lib;
 
-    let vmbc_lib = unsafe { vmbc_sys::VimbaC::new(vmbc_path) }
-        .with_context(|| format!("Failed loading Vimba X library from path \"{vmbc_path}\"."))?;
-
-    // start vimba
-    let vmbc = VimbaLib::new(vmbc_lib)?;
-
-    // print version
-    let mut version_info = VmbVersionInfo_t {
-        major: 0,
-        minor: 0,
-        patch: 0,
-    };
-    vimba_call!(vmbc.lib.VmbVersionQuery(
-        &mut version_info,
-        std::mem::size_of::<VmbVersionInfo_t>() as u32
-    ))?;
+    let mut version = VmbVersionInfo_t::default();
+    // SAFETY: `version` is valid for writes and has the size that is passed.
+    check(unsafe { lib.VmbVersionQuery(&raw mut version, size_of_u32::<VmbVersionInfo_t>()) })?;
     println!(
-        "Vimba API Version: {}.{}.{}",
-        version_info.major, version_info.minor, version_info.patch
+        "VmbC version: {}.{}.{}",
+        version.major, version.minor, version.patch
     );
 
-    // get camera list
-    let mut n_count = 0;
-    vimba_call!(vmbc
-        .lib
-        .VmbCamerasList(std::ptr::null_mut(), 0, &mut n_count, 0))?;
-    println!("{} cameras found", n_count);
+    let mut count = 0;
+    // SAFETY: without a list, VmbC only writes the number of cameras to `count`.
+    check(unsafe {
+        lib.VmbCamerasList(
+            ptr::null_mut(),
+            0,
+            &raw mut count,
+            size_of_u32::<VmbCameraInfo_t>(),
+        )
+    })?;
+    println!("{count} cameras found");
 
-    let mut cameras: Vec<VmbCameraInfo_t> = vec![
-        VmbCameraInfo_t {
-            cameraIdString: std::ptr::null_mut(),
-            cameraIdExtended: std::ptr::null_mut(),
-            cameraName: std::ptr::null_mut(),
-            modelName: std::ptr::null_mut(),
-            serialString: std::ptr::null_mut(),
-            transportLayerHandle: std::ptr::null_mut(),
-            interfaceHandle: std::ptr::null_mut(),
-            localDeviceHandle: std::ptr::null_mut(),
-            streamHandles: std::ptr::null_mut(),
-            streamCount: 0,
-            permittedAccess: 0,
-        };
-        n_count as usize
-    ];
+    let mut cameras = vec![VmbCameraInfo_t::default(); usize::try_from(count)?];
+    let mut found = 0;
+    // SAFETY: `cameras` has `count` elements of the size that is passed, and
+    // `found` is valid for writes.
+    check(unsafe {
+        lib.VmbCamerasList(
+            cameras.as_mut_ptr(),
+            count,
+            &raw mut found,
+            size_of_u32::<VmbCameraInfo_t>(),
+        )
+    })?;
+    // Fewer, if a camera was unplugged between the two calls.
+    cameras.truncate(usize::try_from(found)?);
 
-    let mut n_found_count = 0;
-    vimba_call!(vmbc.lib.VmbCamerasList(
-        cameras[..].as_mut_ptr(),
-        n_count,
-        &mut n_found_count,
-        std::mem::size_of::<VmbCameraInfo_t>().try_into()?
-    ))?;
-
-    assert_eq!(n_count, n_found_count);
-
-    for i in 0..n_found_count as usize {
-        println!("Camera {}:", i);
-        println!("  cameraIdString: {}", unsafe {
-            std::ffi::CStr::from_ptr(cameras[i].cameraIdString).to_str()
-        }?);
-        println!("  cameraIdExtended: {}", unsafe {
-            std::ffi::CStr::from_ptr(cameras[i].cameraIdExtended).to_str()
-        }?);
-        println!("  cameraName: {}", unsafe {
-            std::ffi::CStr::from_ptr(cameras[i].cameraName).to_str()
-        }?);
-        println!("  modelName: {}", unsafe {
-            std::ffi::CStr::from_ptr(cameras[i].modelName).to_str()
-        }?);
-        println!("  serialString: {}", unsafe {
-            std::ffi::CStr::from_ptr(cameras[i].serialString).to_str()
-        }?);
-        println!("  permittedAccess: {}", cameras[i].permittedAccess);
-        println!("  streamCount: {}", cameras[i].streamCount);
+    for (i, camera) in cameras.iter().enumerate() {
+        // SAFETY: VmbC set the five pointers to strings that end in zero and
+        // that live until the list of cameras changes.
+        let [id, id_extended, name, model, serial] = [
+            camera.cameraIdString,
+            camera.cameraIdExtended,
+            camera.cameraName,
+            camera.modelName,
+            camera.serialString,
+        ]
+        .map(|text| unsafe { string(text) });
+        println!("Camera {i}:");
+        println!("  cameraIdString: {id}");
+        println!("  cameraIdExtended: {id_extended}");
+        println!("  cameraName: {name}");
+        println!("  modelName: {model}");
+        println!("  serialString: {serial}");
+        println!("  permittedAccess: {}", camera.permittedAccess);
+        println!("  streamCount: {}", camera.streamCount);
     }
 
-    let mut camera_handle = std::ptr::null_mut(); // VmbHandle_t         cameraHandle        = NULL;
-    let camera_access_mode = VmbAccessModeType::VmbAccessModeFull; // We open the camera with full access
-
-    if cameras.len() > 0 {
+    if let Some(first) = cameras.first() {
         println!("Opening camera 0...");
-        vimba_call!(vmbc.lib.VmbCameraOpen(
-            cameras[0].cameraIdString,
-            camera_access_mode as u32, // API bug? Should not require cast.
-            &mut camera_handle,
-        ))?;
+        let mut camera = ptr::null_mut();
+        // SAFETY: the ID is a string of VmbC that ends in zero, and `camera` is
+        // valid for writes.
+        check(unsafe {
+            lib.VmbCameraOpen(
+                first.cameraIdString,
+                VmbAccessModeType::VmbAccessModeFull,
+                &raw mut camera,
+            )
+        })?;
         println!("...OK");
-
-        {
-            // Get the firmware version
-            let mut buf = [0u8; 100];
-            let buf_ptr = (&mut buf[..]).as_mut_ptr() as *mut i8;
-            let mut filled: u32 = 0;
-            let data = std::ffi::CString::new("DeviceFirmwareVersion")?;
-            vimba_call!(vmbc.lib.VmbFeatureStringGet(
-                camera_handle,
-                data.as_ptr(),
-                buf_ptr,
-                100,
-                &mut filled,
-            ))?;
-
-            let firmware_version = unsafe { std::ffi::CStr::from_ptr(buf_ptr) }.to_str()?;
-            println!("DeviceFirmwareVersion: {:?}", firmware_version);
-        }
-
-        {
-            // Get the pixel format
-            let mut pixel_format: *const std::os::raw::c_char = std::ptr::null();
-            let data = std::ffi::CString::new("PixelFormat")?;
-            vimba_call!(vmbc.lib.VmbFeatureEnumGet(
-                camera_handle,
-                data.as_ptr(),
-                &mut pixel_format
-            ))?;
-            println!("PixelFormat: {}", unsafe {
-                std::ffi::CStr::from_ptr(pixel_format).to_str()
-            }?);
-        }
-
-        // {
-        //     // Get the sensor bit depth
-        //     let mut sensor_bit_depth: *const std::os::raw::c_char = std::ptr::null();
-        //     let data = std::ffi::CString::new("SensorBitDepth")?;
-        //     vimba_call!(vmb.lib.VmbFeatureEnumGet(
-        //         camera_handle,
-        //         data.as_ptr(),
-        //         &mut sensor_bit_depth
-        //     ))?;
-        //     println!("SensorBitDepth: {}", unsafe {
-        //         std::ffi::CStr::from_ptr(sensor_bit_depth).to_str()
-        //     }?);
-        // }
-
-        // Get the payload size
-        let mut payload_size = 0;
-        let data = std::ffi::CString::new("PayloadSize")?;
-        vimba_call!(vmbc
-            .lib
-            .VmbFeatureIntGet(camera_handle, data.as_ptr(), &mut payload_size,))?;
-        println!("PayloadSize: {}", payload_size);
-
-        let mut frame = std::mem::MaybeUninit::<VmbFrame_t>::uninit();
-
-        let mut payload: Vec<u8> = vec![0; payload_size.try_into().unwrap()];
-
-        unsafe {
-            // This truly is unsafe - we must manually ensure `payload` has a
-            // longer lifetime than `frame`.
-            (*frame.as_mut_ptr()).buffer = payload.as_mut_ptr() as _;
-            (*frame.as_mut_ptr()).bufferSize = payload.len().try_into().unwrap();
-        }
-
-        vimba_call!(vmbc.lib.VmbFrameAnnounce(
-            camera_handle,
-            frame.as_mut_ptr(),
-            std::mem::size_of::<VmbFrame_t>().try_into().unwrap()
-        ))?;
-
-        vimba_call!(vmbc.lib.VmbCaptureStart(camera_handle))?;
-
-        vimba_call!(vmbc
-            .lib
-            .VmbCaptureFrameQueue(camera_handle, frame.as_mut_ptr(), None))?;
-
-        let data = std::ffi::CString::new("AcquisitionStart")?;
-        vimba_call!(vmbc.lib.VmbFeatureCommandRun(camera_handle, data.as_ptr(),))?;
-
-        let n_timeout = 2000;
-        vimba_call!(vmbc
-            .lib
-            .VmbCaptureFrameWait(camera_handle, frame.as_mut_ptr(), n_timeout))?;
-
-        let frame = unsafe { frame.assume_init() };
-
-        if frame.receiveStatus == VmbFrameStatusType::VmbFrameStatusComplete {
-            println!("frame complete");
-            println!("bufferSize {}", frame.bufferSize);
-            println!("{}x{}", frame.width, frame.height);
-        } else {
-            println!("frame not complete. status: {}", frame.receiveStatus);
-        }
+        grab(&vmb, camera, &mut payload, &raw mut frame)?;
     }
 
     Ok(())
