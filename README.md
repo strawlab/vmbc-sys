@@ -11,13 +11,30 @@ Windows, and the bindings are for these. They are generated from Vimba X
 newest for macOS, three error codes have other numbers. The documentation of
 the crate lists them.
 
-## Run example
+## Run the example
 
-There is an example of usage in `examples/synchronous-grab.rs`.
-
-To run the example:
+`examples/synchronous-grab.rs` lists the cameras and grabs a frame from the
+first one:
 
     cargo run --example synchronous-grab
+
+The example loads the library of VmbC from where Vimba X 2024-1 installs it. To
+load another one, give its path:
+
+    cargo run --example synchronous-grab -- /opt/VimbaX_2024-1/api/lib/libVmbC.so
+
+### Without a camera
+
+Vimba X 2026-4 has a transport layer with three simulated cameras. To use only
+that one, so that the example does not open a real camera, put links to its
+files in a directory of their own and point `GENICAM_GENTL64_PATH` there:
+
+    mkdir simulator
+    ln -s /opt/VimbaX_2026-4/cti/VimbaCameraSimulatorTL* simulator/
+    GENICAM_GENTL64_PATH=$PWD/simulator cargo run --example synchronous-grab -- /opt/VimbaX_2026-4/api/lib/libVmbC.so
+
+With `GENICAM_GENTL64_PATH=/opt/VimbaX_2026-4/cti` the other transport layers
+of Vimba X are loaded too, and the simulated cameras come after the real ones.
 
 ## Test
 
