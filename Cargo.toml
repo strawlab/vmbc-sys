@@ -4,7 +4,7 @@ description = "Rust wrapper of the Vimba X library for Allied Vision cameras"
 license = "MIT OR Apache-2.0"
 version = "0.1.1"
 authors = ["Andrew Straw <strawman@astraw.com>"]
-edition = "2021"
+edition = "2024"
 rust-version = "1.88"
 repository = "https://github.com/strawlab/vmbc-sys"
 keywords = ["allied-vision", "camera", "bindings", "vimba", "image"]
@@ -23,3 +23,22 @@ anyhow = "1"
 
 [target.'cfg(target_os = "windows")'.dev-dependencies]
 windows = { version = "0.54.0", features = ["Win32_System_LibraryLoader"] }
+
+[lints.rust]
+missing_debug_implementations = "warn"
+missing_docs = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+trivial_casts = "warn"
+trivial_numeric_casts = "warn"
+unreachable_pub = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+unused_qualifications = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# `expect` instead of `allow`, so that an attribute that is not needed any more
+# is a warning.
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+multiple_unsafe_ops_per_block = "warn"
+undocumented_unsafe_blocks = "warn"
