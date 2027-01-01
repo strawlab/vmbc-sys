@@ -5,7 +5,7 @@ license = "MIT OR Apache-2.0"
 version = "0.1.1"
 authors = ["Andrew Straw <strawman@astraw.com>"]
 edition = "2021"
-rust-version = "1.56"
+rust-version = "1.88"
 repository = "https://github.com/strawlab/vmbc-sys"
 keywords = ["allied-vision", "camera", "bindings", "vimba", "image"]
 categories = [
@@ -16,7 +16,7 @@ categories = [
 ]
 
 [dependencies]
-libloading = "0.8.3"
+libloading = "0.9.1"
 
 [dev-dependencies]
 anyhow = "1"
